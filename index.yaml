@@ -3,9 +3,9 @@ entries:
   hypha-server:
   - apiVersion: v2
     appVersion: 0.20.14
-    created: "2026-10-06T15:27:46.281334612Z"
+    created: "2026-12-15T15:39:43.312582152Z"
     description: A Helm chart for deploying Hypha Server to Kubernetes
-    digest: 89bdc09d41bd1f56c68be84f83242fb6f55daaf8503b4a0005fcca07ab03055e
+    digest: 0d665b646629528af81da1ac35f971582af55fdc3a78f4e0337df58cdbc998c6
     name: hypha-server
     type: application
     urls:
@@ -14,7 +14,7 @@ entries:
   hypha-server-kit:
   - apiVersion: v2
     appVersion: 0.21.137
-    created: "2026-10-06T15:27:46.299696408Z"
+    created: "2026-12-15T15:39:43.326927798Z"
     dependencies:
     - condition: hypha-server.enabled
       name: hypha-server
@@ -33,7 +33,7 @@ entries:
       repository: https://charts.bitnami.com/bitnami
       version: 21.2.13
     description: A comprehensive Helm chart for Hypha server with integrated dependencies
-    digest: 970ce114afc921cc813e38cdcd8231388c8eb5a1dd8239c0f46796fe00755bff
+    digest: a3f3357a083dcef30a23c6d753f75447c72afa6830ba139a998bb54381684f08
     home: https://github.com/amun-ai/hypha
     keywords:
     - hypha
@@ -57,12 +57,12 @@ entries:
   redis:
   - apiVersion: v2
     appVersion: 5.0.8
-    created: "2026-10-06T15:27:46.29985945Z"
+    created: "2026-12-15T15:39:43.327030027Z"
     description: A Helm chart for deploying Redis to Kubernetes
-    digest: 265cec973f6984d503bc3d5f2b464d9d77a2f6d8935be4693db6d49286b85502
+    digest: 8be9eeddd8fbd51e00cd60a84dffbec9ab47911b410950077ec55f03b5158be5
     name: redis
     type: application
     urls:
     - https://docs.amun.ai/redis-0.1.0.tgz
     version: 0.1.0
-generated: "2026-10-06T15:27:46.280498392Z"
+generated: "2026-12-15T15:39:43.311977031Z"
