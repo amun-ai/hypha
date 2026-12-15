@@ -35,7 +35,9 @@ from sqlalchemy.ext.asyncio import (
 
 from datetime import datetime
 from stat import S_IFREG
-from stream_zip import NO_COMPRESSION_32, async_stream_zip
+from stream_zip import NO_COMPRESSION_32
+
+from hypha.utils.zip_stream import isolated_async_stream_zip
 import httpx
 
 from hrid import HRID
@@ -807,7 +809,7 @@ class ArtifactController:
                 # Return the ZIP file as a streaming response with Content-Length
                 # for browser download progress indication
                 return StreamingResponse(
-                    async_stream_zip(member_files()),
+                    isolated_async_stream_zip(member_files()),
                     media_type="application/zip",
                     headers={
                         "Content-Disposition": f"attachment; filename={artifact_alias}.zip",
@@ -4675,7 +4677,7 @@ class ArtifactController:
                     await session.commit()
 
         return StreamingResponse(
-            async_stream_zip(member_files()),
+            isolated_async_stream_zip(member_files()),
             media_type="application/zip",
             headers={
                 "Content-Disposition": f"attachment; filename={artifact_alias}.zip",

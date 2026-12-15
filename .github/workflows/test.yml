@@ -12,7 +12,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # pinned: ubuntu-latest moved to 26.04, which Playwright (chromium) does not support yet
     strategy:
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
@@ -115,7 +115,7 @@ jobs:
 
   release:
     name: Release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # pinned: ubuntu-latest moved to 26.04, which Playwright (chromium) does not support yet
     needs: build
     # Only run on main branch push, not PRs
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -196,7 +196,7 @@ jobs:
 
   publish-docker:
     name: Publish Docker
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # pinned: ubuntu-latest moved to 26.04, which Playwright (chromium) does not support yet
     needs: build
     # Only run on main branch push, not PRs
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
