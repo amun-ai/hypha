@@ -7056,21 +7056,21 @@ class ArtifactController:
                     if i > position:
                         entry["storage_index"] = indices[i]
                 versions.pop(position)
-                if is_latest and versions:
+                if is_latest and versions and not is_git:
                     # The database holds the manifest and the file count of the
                     # latest version. The config stays as it is: it holds the
                     # permissions, and old ones must not come back unnoticed.
+                    # The entries of a git artifact are not snapshots of its
+                    # content, which is in its repository and stays as it is.
                     latest_index = indices[position - 1]
-                    if not is_git:  # the files of a git artifact are in its repository
-                        async with self._create_client_async(s3_config) as s3_client:
-                            artifact.file_count = await self._count_files_in_prefix(
-                                s3_client,
-                                s3_config["bucket"],
-                                safe_join(
-                                    s3_config["prefix"],
-                                    f"{artifact.id}/v{latest_index}",
-                                ),
-                            )
+                    async with self._create_client_async(s3_config) as s3_client:
+                        artifact.file_count = await self._count_files_in_prefix(
+                            s3_client,
+                            s3_config["bucket"],
+                            safe_join(
+                                s3_config["prefix"], f"{artifact.id}/v{latest_index}"
+                            ),
+                        )
                     try:
                         latest = await self._load_version_from_s3(
                             artifact, parent_artifact, latest_index, s3_config

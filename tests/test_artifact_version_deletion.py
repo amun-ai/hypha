@@ -239,18 +239,24 @@ async def test_what_the_artifact_shows_after_deleting_the_latest_version(artifac
     assert shown["config"]["mark"] == "kept"
 
 
-async def test_a_git_artifact_keeps_its_file_count(artifact):
-    """Its files are in the repository, not in a version folder."""
+async def test_a_git_artifact_keeps_its_current_content(artifact):
+    """Its content is in the repository. Deleting a version entry must not bring an
+    older manifest or another file count back."""
     config = {"storage": "git"}
     created = await artifact.am.create(
-        manifest={"name": "git"}, config=config, stage=True
+        manifest={"name": "first"}, config=config, stage=True
     )
     git = _Artifact(artifact.am, created["id"])
-    await git.put({"1.txt": "1", "2.txt": "2", "3.txt": "3"})
+    await git.put({"1.txt": "1", "2.txt": "2"})
     await git.am.commit(git.id)
-    assert (await git.am.read(git.id))["file_count"] == 3
+    await git.am.edit(git.id, manifest={"name": "second"}, version="new")
+    await git.am.edit(git.id, manifest={"name": "current"}, stage=True)
+    await git.put({"3.txt": "3"})
+    await git.am.commit(git.id)
+    before = await git.am.read(git.id)
+    assert (before["manifest"]["name"], before["file_count"]) == ("current", 3)
 
-    await git.am.edit(git.id, manifest={"name": "edited"}, version="new")
     await git.am.delete(git.id, version="v1")
-    assert (await git.am.read(git.id))["file_count"] == 3
+    after = await git.am.read(git.id)
+    assert (after["manifest"]["name"], after["file_count"]) == ("current", 3)
     await git.am.delete(git.id)
