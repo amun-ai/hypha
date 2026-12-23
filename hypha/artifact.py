@@ -7037,7 +7037,8 @@ class ArtifactController:
                 position = indices.index(version_index)
                 is_latest = position == len(versions) - 1
                 staging = convert_legacy_staging(artifact.staging)
-                if staging and (artifact.config or {}).get("storage") != "git":
+                is_git = (artifact.config or {}).get("storage") == "git"
+                if staging and not is_git:
                     if staging.get("_intent") == "new_version":
                         # The draft's files stay where they are as well
                         staging["storage_index"] = self._draft_storage_index(
@@ -7060,14 +7061,16 @@ class ArtifactController:
                     # latest version. The config stays as it is: it holds the
                     # permissions, and old ones must not come back unnoticed.
                     latest_index = indices[position - 1]
-                    async with self._create_client_async(s3_config) as s3_client:
-                        artifact.file_count = await self._count_files_in_prefix(
-                            s3_client,
-                            s3_config["bucket"],
-                            safe_join(
-                                s3_config["prefix"], f"{artifact.id}/v{latest_index}"
-                            ),
-                        )
+                    if not is_git:  # the files of a git artifact are in its repository
+                        async with self._create_client_async(s3_config) as s3_client:
+                            artifact.file_count = await self._count_files_in_prefix(
+                                s3_client,
+                                s3_config["bucket"],
+                                safe_join(
+                                    s3_config["prefix"],
+                                    f"{artifact.id}/v{latest_index}",
+                                ),
+                            )
                     try:
                         latest = await self._load_version_from_s3(
                             artifact, parent_artifact, latest_index, s3_config
