@@ -839,6 +839,8 @@ Deletes an artifact, its manifest, and all associated files from both the databa
 
 - **Staged Artifacts**: If you try to delete a staged version (`version="stage"`), the system will raise an error and direct you to use the `discard()` function instead, which is the proper way to remove staged changes.
 - **Version Validation**: When deleting a specific version, the system validates that the version exists in the artifact's version history. If the version doesn't exist, an error is raised showing available versions.
+- **Other Versions**: The remaining versions keep their names, files and manifests. An integer index is the position in the version history, so later versions move down by one. After the latest version is deleted, `config` stays as it is, including the permissions.
+- **Staged Changes**: The latest version cannot be deleted while it has staged changes. Commit or discard them first. An open draft of a new version is not affected.
 - **Complete Deletion**: When `version=None`, the entire artifact is deleted including all versions and metadata.
 
 **Warning: If `delete_files` is set to `True`, `recursive` must be set to `True`, all child artifacts will be deleted, and all files associated with the child artifacts will be permanently deleted from the S3 storage. This operation is irreversible.**
@@ -1410,9 +1412,7 @@ Lists all files in the artifact with pagination support.
 
 **Staging Version Behavior:**
 
-- When `version="stage"` is specified, the function consistently uses version index `len(versions)` (the next version that would be created upon commit)
-- This ensures predictable behavior regardless of staging intent markers
-- The staging version index represents the "working" version where new files are placed during staging
+- When `version="stage"` is specified, the function lists the files of the open draft: those of the next version for a draft of a new version, those of the latest version for an in-place edit
 
 **Example:**
 
