@@ -187,3 +187,53 @@ async def test_an_automatic_name_is_not_given_twice(artifact):
     assert len(set(names)) == len(names)
     assert await artifact.files("v4") == _files("v4")
     assert await artifact.files(names[-1]) == {"note.txt": "automatic"}
+
+
+async def _delete_all(artifact):
+    for version in "abcd":
+        await artifact.am.delete(artifact.id, version=version)
+    assert await artifact.names() == []
+
+
+async def test_a_draft_after_all_versions_were_deleted(artifact):
+    await _delete_all(artifact)
+    await artifact.am.edit(artifact.id, manifest={"name": "e"}, stage=True)
+    await artifact.put({"note.txt": "note of e"})
+    await artifact.am.commit(artifact.id, version="e")
+
+    assert await artifact.files("e") == {"note.txt": "note of e"}
+
+
+@pytest.mark.parametrize("version", [None, "new"])
+async def test_a_direct_edit_after_all_versions_were_deleted(artifact, version):
+    await _delete_all(artifact)
+    await artifact.am.edit(artifact.id, manifest={"name": "e"}, version=version)
+
+    assert await artifact.files("latest") == {}
+
+
+@pytest.mark.parametrize("stage", [False, True])
+async def test_an_old_artifact_without_version_entries_keeps_its_files(artifact, stage):
+    """It has stored files and a stored manifest, but an empty version list."""
+    created = await artifact.am.create(manifest={"name": "old"}, stage=True)
+    old = _Artifact(artifact.am, created["id"])
+    await old.put({"note.txt": "old"})
+    await old.am.discard_changes(old.id)  # drops the draft, leaves what is stored
+    assert await old.names() == []
+
+    await old.am.edit(old.id, manifest={"name": "edited"}, stage=stage)
+    if stage:
+        await old.am.commit(old.id)
+    assert await old.files("latest") == {"note.txt": "old"}
+    await old.am.delete(old.id)
+
+
+async def test_what_the_artifact_shows_after_deleting_the_latest_version(artifact):
+    await artifact.publish("e", {f"{i}.txt": "x" for i in range(5)})
+    await artifact.am.edit(artifact.id, config={"mark": "kept"})
+    await artifact.am.delete(artifact.id, version="e")
+
+    shown = await artifact.am.read(artifact.id)
+    assert shown["manifest"]["name"] == "d"
+    assert shown["file_count"] == len(_files("d"))
+    assert shown["config"]["mark"] == "kept"

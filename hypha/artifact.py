@@ -4885,7 +4885,7 @@ class ArtifactController:
 
     def _staged_files_index(self, artifact, has_new_version_intent):
         """The storage index that staged files are written under."""
-        if has_new_version_intent:
+        if has_new_version_intent or not artifact.versions:
             return self._draft_storage_index(artifact)
         return self._latest_storage_index(artifact)
 
@@ -4893,6 +4893,10 @@ class ArtifactController:
         """The storage index for a new version, given the staging data so far.
 
         A draft that is already open keeps the index its files were written under.
+
+        An artifact without version entries is either an old one, whose content is
+        under index 0, or one whose versions were all deleted. Deleting a version
+        always removes its manifest, so only the old one still has "v0.json".
         """
         if staging and (
             "storage_index" in staging
@@ -4900,7 +4904,27 @@ class ArtifactController:
             or not artifact.versions
         ):
             return self._draft_storage_index(artifact, staging)
+        if not artifact.versions and await self._has_version_manifest(
+            artifact, 0, s3_config
+        ):
+            return 0
         return await self._allocate_storage_index(artifact, s3_config)
+
+    async def _has_version_manifest(self, artifact, index, s3_config):
+        """Whether a manifest is stored under the index."""
+        async with self._create_client_async(s3_config) as s3_client:
+            try:
+                await s3_client.head_object(
+                    Bucket=s3_config["bucket"],
+                    Key=safe_join(
+                        s3_config["prefix"], artifact.id, f"v{index}.json"
+                    ),
+                )
+            except ClientError as e:
+                if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+                    return False
+                raise
+        return True
 
     async def _allocate_storage_index(self, artifact, s3_config):
         """A storage index for a new version that nothing is stored under."""
@@ -4963,11 +4987,9 @@ class ArtifactController:
                 staging = convert_legacy_staging(artifact.staging)
                 has_new_version_intent = (isinstance(staging, dict) and
                                           staging.get("_intent") == "new_version")
-                if has_new_version_intent:
-                    version_index = self._draft_storage_index(artifact, staging)
-                else:
-                    # Editing current version - use current index
-                    version_index = self._latest_storage_index(artifact)
+                version_index = self._staged_files_index(
+                    artifact, has_new_version_intent
+                )
             else:
                 # No staging info, fall back to latest committed version
                 version_index = self._latest_storage_index(artifact)
@@ -5933,7 +5955,11 @@ class ArtifactController:
                         artifact.staging["_active_branch"] = target_branch
                     else:
                         # Non-git artifact — flat staging (unchanged)
-                        if version == "new":
+                        # Without versions, any edit makes a new one
+                        opens_new_version = version == "new" or (
+                            artifact.staging is None and not artifact.versions
+                        )
+                        if opens_new_version:
                             new_version_index = await self._new_version_storage_index(
                                 artifact,
                                 artifact.staging,
@@ -5959,7 +5985,7 @@ class ArtifactController:
                                 artifact.staging["type"] = type
                             if version is not None:
                                 artifact.staging["_intent"] = "new_version" if version == "new" else "edit_version"
-                        if version == "new":
+                        if opens_new_version:
                             artifact.staging["storage_index"] = new_version_index
 
                     flag_modified(artifact, "staging")
@@ -6039,24 +6065,29 @@ class ArtifactController:
                         # Update existing latest version
                         versions = artifact.versions or []
                         if len(versions) == 0:
-                            # Handle legacy case - create initial version
-                            logger.info("Legacy case: no versions exist, creating v0")
+                            # An old artifact without versions, or all of them deleted
+                            logger.info("No versions exist, creating v0")
                             if parent_artifact and not await self._check_permissions(
                                 parent_artifact, user_info, "commit"
                             ):
                                 raise PermissionError(
                                     f"User does not have permission to commit an artifact to collection '{parent_artifact.alias}'."
                                 )
+                            version_index = await self._new_version_storage_index(
+                                artifact,
+                                flat_staging,
+                                self._get_s3_config(artifact, parent_artifact),
+                            )
                             versions.append(
-                                {
-                                    "version": "v0",
-                                    "comment": comment or "Initial version",
-                                    "created_at": int(time.time()),
-                                }
+                                self._new_version_entry(
+                                    versions,
+                                    "v0",
+                                    comment or "Initial version",
+                                    version_index,
+                                )
                             )
                             artifact.versions = versions
                             flag_modified(artifact, "versions")
-                            version_index = 0
                         else:
                             version_index = self._latest_storage_index(artifact)
                             logger.info(f"Updating existing latest version at index: {version_index}")
@@ -6473,7 +6504,11 @@ class ArtifactController:
                             file_path = file_info["path"]
                             
                             # Remove from the latest committed version
-                            remove_from_version = self._latest_storage_index(artifact)
+                            remove_from_version = (
+                                self._latest_storage_index(artifact)
+                                if versions
+                                else version_index
+                            )
                             
                             file_key = safe_join(
                                 s3_config["prefix"],
@@ -7021,14 +7056,32 @@ class ArtifactController:
                         entry["storage_index"] = indices[i]
                 versions.pop(position)
                 if is_latest and versions:
-                    # The database holds the manifest of the latest version
+                    # The database holds the manifest and the file count of the
+                    # latest version. The config stays as it is: it holds the
+                    # permissions, and old ones must not come back unnoticed.
+                    latest_index = indices[position - 1]
+                    async with self._create_client_async(s3_config) as s3_client:
+                        artifact.file_count = await self._count_files_in_prefix(
+                            s3_client,
+                            s3_config["bucket"],
+                            safe_join(
+                                s3_config["prefix"], f"{artifact.id}/v{latest_index}"
+                            ),
+                        )
                     try:
                         latest = await self._load_version_from_s3(
-                            artifact, parent_artifact, indices[position - 1], s3_config
+                            artifact, parent_artifact, latest_index, s3_config
                         )
                         artifact.manifest = latest["manifest"]
                         flag_modified(artifact, "manifest")
-                    except (ClientError, KeyError) as e:
+                    except ClientError as e:
+                        if e.response.get("Error", {}).get("Code") not in (
+                            "NoSuchKey",
+                            "404",
+                        ):
+                            raise
+                        # Deletes used to leave versions without a stored manifest.
+                        # Failing here would make such an artifact undeletable.
                         logger.warning(
                             f"No stored manifest for the now latest version of {artifact_id}: {e}"
                         )
