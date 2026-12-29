@@ -12,6 +12,8 @@ RUN apt-get update && \
     # Dependencies for Playwright
     fonts-liberation \
     libasound2 \
+    # Playwright's bundled Node.js links against libatomic
+    libatomic1 \
     libatk-bridge2.0-0 \
     libatk1.0-0 \
     libatspi2.0-0 \
