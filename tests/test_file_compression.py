@@ -66,15 +66,21 @@ def fetch(name, data, **kwargs):
 
 
 @pytest.mark.parametrize("name", ["weights.pt", "image.npy", "model.safetensors", "c/0/0/1"])
-def test_large_unknown_file_is_not_compressed(name):
+def test_weights_and_arrays_are_not_compressed(name):
     r = fetch(name, DATA)
     assert r.content == DATA
     assert "content-encoding" not in r.headers
-    assert r.headers["content-type"] == "application/octet-stream"
+    assert r.headers["content-type"].startswith("application/")  # some systems know one for .pt
     assert r.headers["content-length"] == str(len(DATA))
 
 
-@pytest.mark.parametrize("name", ["rdf.yaml", "LICENSE"])
+def test_large_unknown_file_is_binary_data():
+    r = fetch("file.unknown-kind", DATA)
+    assert r.content == DATA and "content-encoding" not in r.headers
+    assert r.headers["content-type"] == "application/octet-stream"
+
+
+@pytest.mark.parametrize("name", ["notes.unknown-kind", "LICENSE"])
 def test_small_unknown_file_is_still_text(name):
     r = fetch(name, DATA[:5000])
     assert r.content == DATA[:5000]
@@ -83,8 +89,8 @@ def test_small_unknown_file_is_still_text(name):
 
 
 def test_the_limit():
-    assert fetch("a.pt", DATA[:MB]).headers["content-type"].startswith("text/plain")
-    assert fetch("a.pt", DATA[: MB + 1]).headers["content-type"] == "application/octet-stream"
+    assert fetch("a.unknown-kind", DATA[:MB]).headers["content-type"].startswith("text/plain")
+    assert fetch("a.unknown-kind", DATA[: MB + 1]).headers["content-type"] == "application/octet-stream"
 
 
 def test_large_known_text_is_still_compressed():
@@ -93,13 +99,13 @@ def test_large_known_text_is_still_compressed():
 
 
 def test_a_kind_given_by_the_caller_stays():
-    r = fetch("weights.pt", DATA, media_type="text/plain")
+    r = fetch("weights.unknown-kind", DATA, media_type="text/plain")
     assert r.headers["content-type"].startswith("text/plain")
 
 
 def test_the_name_given_by_the_caller_decides():
     assert fetch("x", DATA, filename="table.json").headers["content-type"] == "application/json"
-    assert fetch("x.json", DATA, filename="weights.pt").headers["content-type"] == "application/octet-stream"
+    assert fetch("x.json", DATA, filename="x.unknown-kind").headers["content-type"] == "application/octet-stream"
 
 
 @pytest.mark.parametrize("asked, compressed", [(None, False), ("identity", False), ("gzip", True)])
