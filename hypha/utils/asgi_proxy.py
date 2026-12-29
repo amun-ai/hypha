@@ -135,7 +135,9 @@ class ProxyContext:
         )
 
         timeout = aiohttp.ClientTimeout(
-            total=60,  # Total timeout
+            # No total deadline: it covers the whole body, so it would truncate a
+            # streamed download to a slow client. sock_read catches a dead upstream.
+            total=None,
             connect=10,  # Connection timeout
             sock_read=30,  # Socket read timeout
         )
@@ -178,7 +180,9 @@ def determine_incoming_streaming(request: Request) -> bool:
 
 def determine_outgoing_streaming(proxy_response: aiohttp.ClientResponse) -> bool:
     """Determine if we should stream the outgoing response."""
-    if proxy_response.status != 200:
+    # 206 matters as much as 200: "Range: bytes=0-" returns the whole object, and
+    # buffering it lets a single request exhaust the server's memory.
+    if proxy_response.status not in (200, 206):
         return False
     try:
         return (
