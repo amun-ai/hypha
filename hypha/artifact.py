@@ -46,8 +46,6 @@ from hypha.utils.zenodo import ZenodoClient
 from hypha.core import WorkspaceInfo
 from botocore.exceptions import ClientError
 from hypha.s3 import FSFileResponse
-from aiobotocore.session import get_session
-from botocore.config import Config
 from zipfile import ZipFile
 import zlib
 import base64
@@ -2730,7 +2728,8 @@ class ArtifactController:
 
     def _create_client_async(self, s3_config):
         """
-        Create an S3 client using credentials from secrets.
+        Get an S3 client using credentials from secrets, to be used with ``async with``.
+        It is shared by all that use the same credentials, see S3Clients.
         """
         endpoint_url = s3_config.get("endpoint_url")
         access_key_id = s3_config.get("access_key_id")
@@ -2741,23 +2740,8 @@ class ArtifactController:
             endpoint_url and access_key_id and secret_access_key and region_name
         ), "S3 credentials are not configured."
 
-        # Check if proxy should be disabled for S3 operations
-        # Default is to disable proxies to avoid issues with HTTP_PROXY env vars
-        # that can cause put_object to hang with some S3/MinIO configurations
-        disable_proxy = os.environ.get("HYPHA_S3_DISABLE_PROXY", "true").lower() != "false"
-        proxies = {"http": None, "https": None} if disable_proxy else None
-
-        return get_session().create_client(
-            "s3",
-            endpoint_url=endpoint_url,
-            aws_access_key_id=access_key_id,
-            aws_secret_access_key=secret_access_key,
-            region_name=region_name,
-            config=Config(
-                connect_timeout=60,
-                read_timeout=300,
-                proxies=proxies,
-            ),
+        return self.store.s3_clients.get(
+            endpoint_url, access_key_id, secret_access_key, region_name
         )
 
     async def _get_git_file(

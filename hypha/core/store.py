@@ -19,6 +19,7 @@ from aiocache.serializers import PickleSerializer
 
 from hypha_rpc.rpc import RemoteException
 from hypha import __version__
+from hypha.s3_clients import S3Clients
 from hypha.core import (
     RedisEventBus,
     RedisRPCConnection,
@@ -237,6 +238,7 @@ class RedisStore:
     ):
         """Initialize the redis store."""
         self._s3_controller = None
+        self.s3_clients = S3Clients()
         self._server_app_controller = None
         self._artifact_manager = None
         self._app = app
@@ -1255,6 +1257,7 @@ class RedisStore:
     async def init(self, reset_redis, startup_functions=None):
         """Setup the store."""
         self.loop = asyncio.get_running_loop()
+        self.s3_clients.start()
         await self._maybe_reset_redis(reset_redis)
         # Durable blocklist (Postgres source of truth): ensure the table exists, then
         # repopulate the Redis cache from it. Runs AFTER _maybe_reset_redis so a flush
@@ -2005,6 +2008,7 @@ class RedisStore:
             except Exception as e:
                 logger.warning(f"Error closing HTTP streams on teardown: {e}")
 
+        await self.s3_clients.stop()
         await self._event_bus.stop()
         # Close Redis client gracefully
         try:
