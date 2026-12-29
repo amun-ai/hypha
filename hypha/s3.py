@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import mimetypes
 import os
 import sys
 import time
@@ -59,6 +60,13 @@ class CompleteMultipartUploadRequest(BaseModel):
     parts: List[PartETag]
 
 
+# A file of an unknown kind is announced as text/plain, and text is compressed on the way
+# out, on the event loop. Above this size it is announced as binary data instead: model
+# weights do not get smaller by it, and compressing a file costs the server several times
+# the work of sending it.
+UNKNOWN_FILE_TEXT_LIMIT = 1024 * 1024
+
+
 class FSFileResponse(FileResponse):
     """Represent an FS File Response."""
 
@@ -69,6 +77,10 @@ class FSFileResponse(FileResponse):
         self.s3client = s3client
         self.bucket = bucket
         self.key = key
+        self._unknown_kind = (
+            kwargs.get("media_type") is None
+            and mimetypes.guess_type(kwargs.get("filename") or key)[0] is None
+        )
         super().__init__(key, **kwargs)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -92,6 +104,11 @@ class FSFileResponse(FileResponse):
                 if content_range:
                     self.headers.setdefault("content-range", str(content_range))
                     self.status_code = 206
+                if (
+                    self._unknown_kind
+                    and obj_info["ContentLength"] > UNKNOWN_FILE_TEXT_LIMIT
+                ):
+                    self.headers["content-type"] = "application/octet-stream"
                 self.headers.setdefault("last-modified", last_modified)
                 self.headers.setdefault("etag", obj_info["ETag"])
             except ClientError as err:
@@ -455,6 +472,13 @@ class S3Controller:
                     .replace("http://", "")
                     .split("/")[0]
                 )
+
+                def process_client_headers(self, *, scope, headers):
+                    # aiohttp asks for gzip by itself when the client did not say anything,
+                    # and the client would then get an answer that it cannot read.
+                    headers = headers.mutablecopy()
+                    headers.setdefault("accept-encoding", "identity")
+                    return super().process_client_headers(scope=scope, headers=headers)
 
                 def get_upstream_url(self, scope):
                     # Strip the /s3/ prefix from the path before forwarding to MinIO
