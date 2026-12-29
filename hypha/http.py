@@ -20,8 +20,6 @@ import psutil
 from fastapi import Depends, Request
 from starlette.routing import Route, Match
 from starlette.types import ASGIApp
-from aiobotocore.session import get_session
-from botocore.config import Config
 from jinja2 import Environment, PackageLoader, select_autoescape
 from prometheus_client import generate_latest
 from fastapi.responses import (
@@ -1269,23 +1267,11 @@ class HTTPProxy:
                 key = safe_join(workspace, path)
                 assert self.s3_enabled, "S3 is not enabled."
 
-                # Check if proxy should be disabled for S3 operations
-                # Default is to disable proxies to avoid issues with HTTP_PROXY env vars
-                # that can cause put_object to hang with some S3/MinIO configurations
-                disable_proxy = os.environ.get("HYPHA_S3_DISABLE_PROXY", "true").lower() != "false"
-                proxies = {"http": None, "https": None} if disable_proxy else None
-
-                s3_client = get_session().create_client(
-                    "s3",
-                    endpoint_url=self.endpoint_url,
-                    aws_access_key_id=self.access_key_id,
-                    aws_secret_access_key=self.secret_access_key,
-                    region_name=self.region_name,
-                    config=Config(
-                        connect_timeout=60,
-                        read_timeout=300,
-                        proxies=proxies,
-                    ),
+                s3_client = self.store.s3_clients.get(
+                    self.endpoint_url,
+                    self.access_key_id,
+                    self.secret_access_key,
+                    self.region_name,
                 )
                 return FSFileResponse(s3_client, self.workspace_bucket, key)
 
