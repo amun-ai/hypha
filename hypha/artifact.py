@@ -11098,8 +11098,12 @@ class ArtifactController:
                         continue
                     result.append(pr_data)
 
-                # Sort by creation time, newest first
-                result.sort(key=lambda x: x.get("created_at", 0), reverse=True)
+                # Newest first. created_at is in whole seconds, so the number decides
+                # between two that were created in the same second.
+                result.sort(
+                    key=lambda x: (x.get("created_at", 0), x.get("pr_number", 0)),
+                    reverse=True,
+                )
 
                 # Paginate
                 return result[offset:offset + limit]
