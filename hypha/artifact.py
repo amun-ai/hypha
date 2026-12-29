@@ -5228,12 +5228,16 @@ class ArtifactController:
                 else:
                     # No workspace specified and no parent - use current workspace
                     workspace = context["ws"]
-                    if not user_info.check_permission(
-                        workspace, UserPermission.read_write
-                    ):
-                        raise PermissionError(
-                            f"User does not have permission to create an orphan artifact in the workspace '{workspace}'."
-                        )
+
+                # Without a parent, only the workspace itself can authorize the write,
+                # whether it was named by the caller or defaulted (V17). With a parent,
+                # draft/attach is checked on the parent below.
+                if not parent_artifact and not user_info.check_permission(
+                    workspace, UserPermission.read_write
+                ):
+                    raise PermissionError(
+                        f"User does not have permission to create an orphan artifact in the workspace '{workspace}'."
+                    )
 
                 winfo = await self.store.get_workspace_info(workspace, load=True)
                 if not winfo:
@@ -5308,6 +5312,13 @@ class ArtifactController:
                             raise FileExistsError(
                                 f"Artifact with alias '{alias}' already exists, please choose a different alias or remove the existing artifact (ID: {existing_artifact.workspace}/{existing_artifact.alias})."
                             )
+
+                        # Overwriting replaces the record and grants the caller "*", so
+                        # it needs the right to edit THIS artifact; being allowed to add
+                        # to the parent collection is not enough (V17).
+                        await self._get_artifact_with_permission(
+                            user_info, f"{workspace}/{alias}", "edit", session
+                        )
 
                         # Check if overwriting an artifact that has children (is_collection)
                         existing_config = existing_artifact.config or {}
