@@ -929,7 +929,9 @@ async def test_orphaned_client_cleanup_on_startup():
         "Orphaned user services should NOT be cleaned by check_and_cleanup_servers"
     )
 
-    # Now run the orphaned client cleanup — this should find and remove them
+    # Now run the orphaned client cleanup. A client is removed when it missed the
+    # ping in two passes in a row.
+    await store2._cleanup_orphaned_client_services()
     await store2._cleanup_orphaned_client_services()
 
     # Verify orphaned services are now gone

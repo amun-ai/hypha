@@ -57,6 +57,9 @@ logging.basicConfig(level=LOGLEVEL, stream=sys.stdout)
 logger = logging.getLogger("redis-store")
 logger.setLevel(LOGLEVEL)
 
+# Seconds between the two orphan passes after boot when the continuous reaper is off
+ORPHAN_CONFIRM_DELAY = 60
+
 
 class WorkspaceNotFoundError(KeyError):
     """Raised when a workspace does not exist and cannot be auto-created for the
@@ -378,6 +381,8 @@ class RedisStore:
         self._leader_lease = None
         self._malloc_trim_task = None
         self._orphan_reaper_task = None
+        # "workspace/client_id" of clients that missed the last orphan ping
+        self._orphan_suspects = set()
         self._login_guard_task = None
         # self._house_keeping_task = None
 
@@ -884,7 +889,10 @@ class RedisStore:
         leaving user-connected WebSocket clients' services in Redis.
         Unlike check_and_cleanup_servers (which only handles server-owned
         services), this pings every unique client's built-in service.
-        If a client doesn't respond, its services are removed.
+        A client's services are removed only when it missed the ping in two
+        passes in a row. One missed ping is no proof of death: when the event
+        loop of this server is busy, answers of live clients come too late, and
+        a single pass would remove all of them at once.
 
         Safe for horizontal scaling: pings go through the Redis event bus,
         so a client connected to ANY live server will respond.
@@ -893,6 +901,7 @@ class RedisStore:
         pattern = "services:*|*:*/*:built-in@*"
         keys = await self._scan_keys(pattern)
         if not keys:
+            self._orphan_suspects = set()
             return
 
         # Extract unique workspace/client_id from built-in service keys
@@ -909,6 +918,7 @@ class RedisStore:
                     clients.add(ws_client)
 
         if not clients:
+            self._orphan_suspects = set()
             return
 
         # Skip clients belonging to THIS server (they're being set up right now)
@@ -929,6 +939,7 @@ class RedisStore:
             candidates.append((workspace, client_id))
 
         if not candidates:
+            self._orphan_suspects = set()
             return
 
         # Ping the candidates CONCURRENTLY, concurrency-capped. A dead client
@@ -937,7 +948,7 @@ class RedisStore:
         # minutes (#0015: ~1700 orphans x 3s ~= 85 min → startup-probe CrashLoop).
         # Bounding concurrency keeps one pass at ~ceil(N/concurrency) x timeout.
         concurrency = max(1, int(os.environ.get("HYPHA_ORPHAN_REAP_CONCURRENCY", "50")))
-        ping_timeout = float(os.environ.get("HYPHA_ORPHAN_REAP_PING_TIMEOUT", "3"))
+        ping_timeout = float(os.environ.get("HYPHA_ORPHAN_REAP_PING_TIMEOUT", "10"))
         sem = asyncio.Semaphore(concurrency)
 
         # Create a temporary RPC to ping clients
@@ -946,8 +957,8 @@ class RedisStore:
         )
 
         async def _probe(workspace, client_id):
-            # Returns (workspace, client_id) if the client is unreachable
-            # (orphaned), else None.
+            # Returns (workspace, client_id) if the client did not answer,
+            # else None.
             async with sem:
                 try:
                     svc = await rpc.get_remote_service(
@@ -966,7 +977,15 @@ class RedisStore:
             results = await asyncio.gather(
                 *[_probe(ws, cid) for ws, cid in candidates]
             )
-            orphaned_clients = [r for r in results if r is not None]
+            missed = {r for r in results if r is not None}
+            orphaned_clients = sorted(missed & self._orphan_suspects)
+            self._orphan_suspects = missed - self._orphan_suspects
+            if self._orphan_suspects:
+                logger.info(
+                    "%d clients did not answer the orphan ping; their services "
+                    "are removed if they miss the next one too",
+                    len(self._orphan_suspects),
+                )
 
             if orphaned_clients:
                 logger.warning(
@@ -988,7 +1007,7 @@ class RedisStore:
                         total_keys,
                         len(orphaned_clients),
                     )
-            else:
+            elif not missed:
                 logger.info("No orphaned client services found")
         except Exception as e:
             logger.error("Error during orphaned client cleanup: %s", e)
@@ -1204,25 +1223,36 @@ class RedisStore:
           - HYPHA_ORPHAN_REAP_INITIAL_DELAY (default 5s): delay before the first
             pass, so it doesn't compete with the rest of startup registration.
           - HYPHA_ORPHAN_REAP_INTERVAL (default 300s): interval between passes.
-            <=0 disables the CONTINUOUS loop but still runs a single boot pass to
-            clear a crash pile.
+            <=0 disables the CONTINUOUS loop but still clears a pile of dead
+            clients once after boot.
+
+        A client is removed after two missed pings in a row, so a pile of dead
+        clients is gone after the second pass.
         """
         interval = float(os.environ.get("HYPHA_ORPHAN_REAP_INTERVAL", "300"))
         initial_delay = float(os.environ.get("HYPHA_ORPHAN_REAP_INITIAL_DELAY", "5"))
         try:
             if initial_delay > 0:
                 await asyncio.sleep(initial_delay)
+            confirmed = False
             while True:
                 try:
                     if self.is_leader():
                         await self._cleanup_orphaned_client_services()
+                    else:
+                        # The next pass here may be much later: start afresh.
+                        self._orphan_suspects = set()
                 except Exception as e:
                     logger.error("Orphan reaper iteration failed: %s", e)
                 if interval <= 0:
-                    # Continuous reaping disabled: the single boot pass above is
-                    # enough to clear a crash pile; exit without looping.
-                    return
-                await asyncio.sleep(interval)
+                    # Continuous reaping disabled: one more pass confirms the
+                    # clients that did not answer, then exit without looping.
+                    if confirmed or not self._orphan_suspects:
+                        return
+                    confirmed = True
+                    await asyncio.sleep(ORPHAN_CONFIRM_DELAY)
+                else:
+                    await asyncio.sleep(interval)
         except asyncio.CancelledError:
             return
 

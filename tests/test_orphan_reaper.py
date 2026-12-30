@@ -22,6 +22,7 @@ import asyncio
 import time
 
 import pytest
+import pytest_asyncio
 
 from hypha.core.store import RedisStore
 
@@ -65,6 +66,8 @@ async def test_reap_removes_dead_clients_concurrently(monkeypatch):
         t0 = time.perf_counter()
         await store._cleanup_orphaned_client_services()
         elapsed = time.perf_counter() - t0
+        # Removed only when the ping is missed twice in a row.
+        await store._cleanup_orphaned_client_services()
 
         # All dead clients' keys (built-in AND the extra service) are gone.
         for i in range(n):
@@ -160,3 +163,148 @@ async def test_reaper_task_started_and_cancelled(monkeypatch):
     finally:
         await store.teardown()
     assert store._orphan_reaper_task.done()
+
+
+class _PingRpc:
+    """Stands in for the checker's RPC: clients in ``silent`` do not answer."""
+
+    def __init__(self, silent):
+        self.silent = silent
+
+    async def get_remote_service(self, service_id, options=None):
+        client = service_id.split(":")[0]
+        if client in self.silent:
+            raise TimeoutError(client)
+
+        class _Service:
+            async def ping(self, _):
+                return "pong"
+
+        return _Service()
+
+    async def disconnect(self):
+        pass
+
+
+@pytest_asyncio.fixture
+async def pinged_store(monkeypatch):
+    """A store whose orphan pings are answered by all clients that are not in
+    ``store.silent``; the background reaper is parked."""
+    monkeypatch.setenv("HYPHA_ORPHAN_REAP_INITIAL_DELAY", "60")
+    store = RedisStore(None, redis_uri=None)
+    await store.init(reset_redis=True)
+    store.silent = set()
+    create_rpc = store.create_rpc
+
+    def _create_rpc(*args, **kwargs):
+        if kwargs.get("client_id") == "orphan-checker":
+            return _PingRpc(store.silent)
+        return create_rpc(*args, **kwargs)
+
+    monkeypatch.setattr(store, "create_rpc", _create_rpc)
+    yield store
+    await store.teardown()
+
+
+async def test_live_clients_survive_one_missed_ping(pinged_store):
+    """A server that is busy for a moment gets no answer in time from clients
+    that are alive. They keep their services."""
+    store = pinged_store
+    clients = [f"live{i}" for i in range(5)]
+    for c in clients:
+        await _seed_orphan(store._redis, "ws-live", c)
+
+    store.silent.update(f"ws-live/{c}" for c in clients)
+    await store._cleanup_orphaned_client_services()
+    for c in clients:
+        assert len(await _orphan_keys(store, "ws-live", c)) == 2
+
+    # They answer again, so the miss is forgotten ...
+    store.silent.clear()
+    await store._cleanup_orphaned_client_services()
+    # ... and a later single miss does not count as the second one.
+    store.silent.update(f"ws-live/{c}" for c in clients)
+    await store._cleanup_orphaned_client_services()
+    for c in clients:
+        assert len(await _orphan_keys(store, "ws-live", c)) == 2
+
+
+async def test_only_the_client_that_missed_twice_is_removed(pinged_store):
+    store = pinged_store
+    for c in ("dead", "slow-once", "live", "died-later"):
+        await _seed_orphan(store._redis, "ws-mix", c)
+
+    store.silent.update({"ws-mix/dead", "ws-mix/slow-once"})
+    await store._cleanup_orphaned_client_services()
+    store.silent.clear()
+    store.silent.update({"ws-mix/dead", "ws-mix/died-later"})
+    await store._cleanup_orphaned_client_services()
+
+    assert not await _orphan_keys(store, "ws-mix", "dead")
+    for c in ("slow-once", "live", "died-later"):
+        assert len(await _orphan_keys(store, "ws-mix", c)) == 2, c
+
+    await store._cleanup_orphaned_client_services()
+    assert not await _orphan_keys(store, "ws-mix", "died-later")
+
+
+async def test_a_client_that_comes_back_starts_afresh(pinged_store):
+    """After its services were removed, a client that registers again under the
+    same id needs two missed pings again."""
+    store = pinged_store
+    store.silent.add("ws-back/c")
+    await _seed_orphan(store._redis, "ws-back", "c")
+    await store._cleanup_orphaned_client_services()
+    await store._cleanup_orphaned_client_services()
+    assert not await _orphan_keys(store, "ws-back", "c")
+
+    await _seed_orphan(store._redis, "ws-back", "c")
+    await store._cleanup_orphaned_client_services()
+    assert len(await _orphan_keys(store, "ws-back", "c")) == 2
+
+
+async def test_a_miss_is_forgotten_when_no_client_is_left(pinged_store):
+    """The client that missed a ping left properly, and no other is there."""
+    store = pinged_store
+    store.silent.add("ws-gone/c")
+    keys = await _seed_orphan(store._redis, "ws-gone", "c")
+    await store._cleanup_orphaned_client_services()
+    assert store._orphan_suspects
+    await store._redis.delete(*keys)
+    await store._cleanup_orphaned_client_services()
+
+    await _seed_orphan(store._redis, "ws-gone", "c")
+    await store._cleanup_orphaned_client_services()
+    assert len(await _orphan_keys(store, "ws-gone", "c")) == 2
+
+
+async def test_misses_do_not_count_across_a_time_without_leadership(
+    pinged_store, monkeypatch
+):
+    store = pinged_store
+    monkeypatch.setenv("HYPHA_ORPHAN_REAP_INITIAL_DELAY", "0")
+    monkeypatch.setenv("HYPHA_ORPHAN_REAP_INTERVAL", "0.05")
+    store._orphan_suspects = {"kept from the time as leader"}
+    monkeypatch.setattr(store, "is_leader", lambda: False)
+    loop = asyncio.create_task(store._orphan_reaper_loop())
+    await asyncio.sleep(0.2)
+    loop.cancel()
+    await loop
+    assert store._orphan_suspects == set()
+
+
+async def test_dead_clients_are_cleared_when_the_loop_is_off(pinged_store, monkeypatch):
+    """HYPHA_ORPHAN_REAP_INTERVAL=0: the pass after boot is confirmed by one more
+    pass, then the task ends."""
+    import hypha.core.store as store_module
+
+    store = pinged_store
+    monkeypatch.setenv("HYPHA_ORPHAN_REAP_INITIAL_DELAY", "0")
+    monkeypatch.setenv("HYPHA_ORPHAN_REAP_INTERVAL", "0")
+    monkeypatch.setattr(store_module, "ORPHAN_CONFIRM_DELAY", 0.05)
+    await _seed_orphan(store._redis, "ws-off", "dead")
+    await _seed_orphan(store._redis, "ws-off", "live")
+    store.silent.add("ws-off/dead")
+    await asyncio.wait_for(store._orphan_reaper_loop(), timeout=10)
+    assert not await _orphan_keys(store, "ws-off", "dead")
+    assert len(await _orphan_keys(store, "ws-off", "live")) == 2
