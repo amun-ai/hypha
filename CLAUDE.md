@@ -637,6 +637,12 @@ turns a one-off incident into a **CrashLoop that feeds itself**.
   promptly AND the orphans are still present right after** (proving the reap did
   not run inline) — a timing-independent proof.
 
+- **A missed ping is not a dead client.** The reaper removes a client's services only
+  after it missed the ping in **two passes in a row** (`_orphan_suspects`), and it waits
+  10 s for an answer (`HYPHA_ORPHAN_REAP_PING_TIMEOUT`). When the event loop is busy,
+  the answers of live clients come late, and one pass would remove all of them at once;
+  a client that registers its services only once does not come back by itself.
+
 - **Sibling fix (#0043, 0.21.134):** #0015 hardened only the orphaned-**client**
   reap. The **server**-check phase `check_and_cleanup_servers` (also awaited inline
   in `init()`) had the *identical* `O(N × timeout)` shape — `list_servers()` scans
